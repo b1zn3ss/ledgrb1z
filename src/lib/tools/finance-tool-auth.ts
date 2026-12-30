@@ -3,9 +3,9 @@ import { NextResponse } from "next/server";
 import type { LedgrDb } from "@/db";
 import { getHouseholdId } from "@/lib/auth/session";
 import { withReadOnlyHousehold } from "@/lib/household-context";
-import { isFinanceToolPath } from "./finance-tool-paths";
+import { isClassificationApplyRequest, isFinanceToolPath } from "./finance-tool-paths";
 
-const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
+export const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
 
 export interface FinanceToolCaller {
   kind: "browser" | "machine";
@@ -16,7 +16,7 @@ type FinanceToolCallerResult =
   | { success: true; caller: FinanceToolCaller }
   | { success: false; response: NextResponse };
 
-function unauthorized(): FinanceToolCallerResult {
+function unauthorized(): Extract<FinanceToolCallerResult, { success: false }> {
   return {
     success: false,
     response: NextResponse.json(
@@ -59,6 +59,24 @@ export async function resolveFinanceToolCaller(
     success: true,
     caller: { kind: "machine", householdId },
   };
+}
+
+export function resolveClassificationWriteCaller(request: Request): FinanceToolCallerResult {
+  if (!isClassificationApplyRequest(new URL(request.url).pathname, request.method)
+    || request.headers.has("Origin")
+    || request.headers.has("Sec-Fetch-Site")
+    || request.headers.has("Cookie")
+    || process.env.FINANCE_CLASSIFICATION_WRITE_ENABLED !== "true") return unauthorized();
+
+  const match = /^Bearer ([^\s]+)$/i.exec(request.headers.get("Authorization") ?? "");
+  const writeToken = process.env.FINANCE_CLASSIFICATION_WRITE_TOKEN;
+  const readToken = process.env.FINANCE_TOOL_API_TOKEN;
+  const householdId = process.env.FINANCE_TOOL_HOUSEHOLD_ID?.trim();
+  if (!match || !writeToken || !householdId
+    || (readToken && tokenMatches(writeToken, readToken))
+    || !tokenMatches(match[1], writeToken)) return unauthorized();
+
+  return { success: true, caller: { kind: "machine", householdId } };
 }
 
 export async function runFinanceToolRead<T>(

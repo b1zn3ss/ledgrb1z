@@ -143,6 +143,7 @@ describe("read-only classification tools", () => {
         currency: "USD", merchantId, merchantName: "Market", categoryId: null, categoryName: null,
         categorySource: null, pending: false, isTransfer: false, transferSource: null,
         hasSplits: false, classificationEligible: true,
+        classificationRevision: expect.stringMatching(/^[\da-f]{64}$/),
         classificationEvidence: {
           accountType: "checking", merchantIdentityStatus: "unverified", approvedMerchantDefault: null,
           historyMatch: null, history: [], historyTruncated: false,

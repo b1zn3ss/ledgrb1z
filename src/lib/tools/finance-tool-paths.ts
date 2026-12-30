@@ -14,3 +14,7 @@ const financeToolPathSet = new Set<string>(FINANCE_TOOL_PATHS);
 export function isFinanceToolPath(pathname: string): boolean {
   return financeToolPathSet.has(pathname);
 }
+
+export function isClassificationApplyRequest(pathname: string, method: string): boolean {
+  return pathname === "/api/tools/classification-apply" && method === "POST";
+}

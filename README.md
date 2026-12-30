@@ -208,7 +208,10 @@ Machine callers send the configured finance-tool token as
 `Authorization: Bearer <token>`. `FINANCE_TOOL_HOUSEHOLD_ID` sets the household
 scope. The endpoint performs its queries in a read-only transaction.
 
-Rows with `classificationEligible: true` include `classificationEvidence`.
+Rows with `classificationEligible: true` include `classificationEvidence` and
+an opaque `classificationRevision`. Capture that revision with the recommendation
+and retain it through approval. A refreshed revision describes a new transaction
+state and requires a fresh approval.
 
 | Field | Value |
 |-------|-------|
@@ -234,6 +237,73 @@ nonblank original description, owned account, known currency, and nonzero
 transaction direction. Description matching is exact and supplies category
 context only. Hidden, deleted, pending, split, and transfer transactions,
 including transfer suggestions, are excluded from history.
+
+### Applying human-approved classifications
+
+`POST /api/tools/classification-apply` accepts a JSON batch of 1–25
+explicitly approved assignments. The harness must obtain human approval for
+each transaction, category, and captured revision before sending the batch.
+Send `Authorization: Bearer <write-token>` and `Content-Type: application/json`.
+The endpoint accepts machine requests and rejects requests carrying `Origin`,
+`Sec-Fetch-Site`, or `Cookie` headers.
+
+```json
+{
+  "approvals": [
+    {
+      "transactionId": "transaction-id-from-the-review-queue",
+      "categoryId": "category-id-from-the-category-list",
+      "approvalRef": "review:example-approval-id",
+      "expectedRevision": "3f84b395b28fe16e17cbc17612ece629145abc23d2a001339f92b5a570fb1b40"
+    }
+  ]
+}
+```
+
+Each item requires exactly these four fields. Use transaction IDs from
+`GET /api/tools/review-queue` and category IDs from `GET /api/tools/categories`.
+IDs are at most 256 characters and contain no whitespace or control characters.
+Copy the 64-character `classificationRevision` verbatim into
+`expectedRevision`. Generate a stable, case-sensitive `approvalRef` for each
+approved assignment. It must match `[A-Za-z0-9][A-Za-z0-9._:-]{0,127}` and
+be unique within the household. Each batch must contain distinct transaction
+IDs and approval references.
+
+HTTP 200 returns `{ "results": [...] }` in request order. Each result contains
+`transactionId`, `categoryId`, `approvalRef`, `decisionId`, and `status`
+(`applied` or `already_applied`). Repeating the same transaction, category,
+reference, and revision returns the original decision ID as `already_applied`,
+even after later changes to the categorization. The replay leaves the current
+transaction untouched.
+
+New assignments require a current revision and an unreviewed, visible,
+undeleted, posted, uncategorized transaction without a manual clear, splits,
+or a confirmed or suggested transfer. The category must currently belong to
+the configured household. Income categories require positive normalized
+amounts. Expense categories accept positive amounts for refunds.
+Each new assignment becomes a reviewed manual classification. The
+`assistant_approved` evidence records the approval reference, expected
+revision, and final category ID and name. The bearer token identifies a
+machine caller and supplies no human approver identity.
+
+| HTTP status | Response |
+|-------------|----------|
+| `400` | `invalid_request` for malformed JSON, invalid fields, duplicate items, or a batch outside the size limit |
+| `401` | `unauthorized` for disabled or misconfigured writes, rejected browser headers, or missing or invalid credentials |
+| `409` | `classification_conflict` with `reason` and, for item-level conflicts, the submitted `transactionId` and `approvalRef`. The entire batch rolls back |
+| `500` | `internal_error` for an unexpected failure |
+
+Conflict reasons are `transaction_unavailable`, `ineligible_transaction`,
+`stale_revision`, `category_unavailable`, `category_incompatible`,
+`approval_ref_conflict`, and `concurrent_change`. Missing and out-of-household
+IDs share the same unavailable response.
+
+| Environment variable | Purpose |
+|----------------------|---------|
+| `FINANCE_CLASSIFICATION_WRITE_ENABLED` | Defaults to `false`. Only the literal `true` enables the write route |
+| `FINANCE_CLASSIFICATION_WRITE_TOKEN` | Dedicated write bearer token. If it matches `FINANCE_TOOL_API_TOKEN`, write authentication fails closed |
+| `FINANCE_TOOL_HOUSEHOLD_ID` | Required household scope shared by the machine read and write routes |
+| `FINANCE_TOOL_API_ENABLED`, `FINANCE_TOOL_API_TOKEN` | Existing read-only access settings, independent of the write flag |
 
 ## Comparison
 

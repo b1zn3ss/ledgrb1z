@@ -11,11 +11,23 @@ const baseEvidenceSchema = z.object({
   category: categorySnapshotSchema.nullable(),
 });
 
+export const classificationApprovalRefSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
+export const classificationRevisionSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
 export const classificationEvidenceSchema = z.discriminatedUnion("kind", [
-  baseEvidenceSchema.extend({
-    kind: z.literal("manual"),
-    trigger: z.enum(["single", "bulk", "split_create", "split_update", "split_delete"]),
-  }),
+  z.discriminatedUnion("trigger", [
+    baseEvidenceSchema.extend({
+      kind: z.literal("manual"),
+      trigger: z.enum(["single", "bulk", "split_create", "split_update", "split_delete"]),
+    }),
+    baseEvidenceSchema.extend({
+      kind: z.literal("manual"),
+      trigger: z.literal("assistant_approved"),
+      category: categorySnapshotSchema,
+      approvalRef: classificationApprovalRefSchema,
+      expectedRevision: classificationRevisionSchema,
+    }),
+  ]),
   baseEvidenceSchema.extend({
     kind: z.literal("rule"),
     rule: z.object({
