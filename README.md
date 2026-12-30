@@ -198,6 +198,43 @@ Read, write, and sync tools are gated by OAuth scopes (`ledgr:read`, `ledgr:writ
 - "Generate a spending report for Q1"
 - "Sync my accounts and show my balances"
 
+### Local finance harness review queue
+
+`GET /api/tools/review-queue` returns `transactions`, `nextCursor`, and
+`totalUnreviewed`. Pass `limit` from 1 to 50 (default 25) and reuse
+`nextCursor` as `cursor` until it is `null`. The total counts the full
+unreviewed queue, including rows that are ineligible for classification.
+Machine callers send the configured finance-tool token as
+`Authorization: Bearer <token>`. `FINANCE_TOOL_HOUSEHOLD_ID` sets the household
+scope. The endpoint performs its queries in a read-only transaction.
+
+Rows with `classificationEligible: true` include `classificationEvidence`.
+
+| Field | Value |
+|-------|-------|
+| `accountType` | `checking`, `savings`, `credit`, `loan`, `investment`, `other`, or `null` when the account is unavailable |
+| `merchantIdentityStatus` | `verified` when the transaction has a current, trusted link to an active merchant, `unverified` when it has an owned merchant link without that verification, or `unresolved` when it has no owned merchant link |
+| `approvedMerchantDefault` | `{ categoryId, categoryName }` for a verified merchant with an explicitly approved default in the household, or `null` |
+| `historyMatch` | `verified_merchant`, `exact_description`, or `null` when no history qualifies |
+| `history` | Array of `{ categoryId, categoryName, source, count, mostRecentDate }` groups. The date is the latest transaction date in the group in `YYYY-MM-DD` format |
+| `historyTruncated` | `true` if there are more than 20 qualifying groups |
+
+History preserves one group per category and source. `manual` is a human
+assignment. `rule`, `merchant_default`, and `pfc` are automatic sources on
+transactions marked reviewed. AI, unknown sources, and unreviewed automatic
+assignments are excluded. Counts cover current assignments across the available
+ledger history. The groups are ordered with manual assignments first, then by
+latest transaction date descending, category ID, and source.
+
+Merchant history requires a current verified transaction link on both sides.
+Legacy or ambiguous links, retired merchants, and automatic pending-inheritance
+decisions are insufficient for merchant verification. When verification is
+unavailable, the endpoint uses prior manual category assignments with the same
+nonblank original description, owned account, known currency, and nonzero
+transaction direction. Description matching is exact and supplies category
+context only. Hidden, deleted, pending, split, and transfer transactions,
+including transfer suggestions, are excluded from history.
+
 ## Comparison
 
 | | Ledgr | Actual Budget | Firefly III | Maybe Finance |
