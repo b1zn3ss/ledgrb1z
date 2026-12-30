@@ -3,6 +3,7 @@ import { db as defaultDb, type LedgrDb } from "@/db";
 import { transactions, categories, categoryGroups, merchants, accounts, transactionSplits, type CategorySource } from "@/db/schema";
 import { scopedQuery } from "@/lib/scoped-query";
 import { notDeleted, notHidden, encodeCursor, decodeCursor, countRows } from "@/lib/query-helpers";
+import { classificationRevision } from "@/lib/categorization/approval-state";
 
 export interface TransactionFilters {
   dateFrom?: string;
@@ -46,6 +47,7 @@ export interface TransactionRow {
   isHidden: boolean;
   categorySource: CategorySource | null;
   externalId: string | null;
+  classificationRevision?: string;
 }
 
 export interface TransactionPage {
@@ -233,8 +235,9 @@ export async function getTransactions(
   limit = 50,
   cursor: string | null = null,
   db: LedgrDb = defaultDb,
+  withClassificationRevision = false,
 ): Promise<TransactionPage> {
-  return fetchTransactionPage(householdId, buildTransactionConditions(filters), limit, cursor, db);
+  return fetchTransactionPage(householdId, buildTransactionConditions(filters), limit, cursor, db, withClassificationRevision);
 }
 
 /**
@@ -250,6 +253,7 @@ export async function fetchTransactionPage(
   limit = 50,
   cursor: string | null = null,
   db: LedgrDb = defaultDb,
+  withClassificationRevision = false,
 ): Promise<TransactionPage> {
   const conditions = [...baseConditions];
 
@@ -262,7 +266,10 @@ export async function fetchTransactionPage(
   }
 
   const base = baseTransactionQuery(db, householdId);
-  const rows = await base.joins(db.select(base.select).from(base.from))
+  const rows = await base.joins(db.select({
+    ...base.select,
+    ...(withClassificationRevision ? { classificationRevision } : {}),
+  }).from(base.from))
     .where(base.scoped.where(transactions, ...conditions))
     .orderBy(desc(transactions.date), desc(transactions.id))
     .limit(limit + 1);

@@ -50,6 +50,9 @@ export const transactionClassificationDecisions = pgTable(
     uniqueIndex("uq_classification_decision_split_fingerprint")
       .on(table.householdId, table.transactionId, table.transactionSplitId, table.fingerprint)
       .where(sql`${table.subjectType} = 'split' AND ${table.transactionSplitId} IS NOT NULL`),
+    uniqueIndex("uq_classification_assistant_approval_ref")
+      .on(table.householdId, sql`(${table.evidence}->>'approvalRef')`)
+      .where(sql`${table.evidence}->>'trigger' = 'assistant_approved'`),
     check("classification_decision_subject_check", sql`
       (${table.subjectType} = 'transaction' AND ${table.transactionSplitId} IS NULL)
       OR (${table.subjectType} = 'split' AND ${table.transactionSplitId} IS NOT NULL)`),

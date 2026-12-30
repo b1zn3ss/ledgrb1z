@@ -85,3 +85,15 @@ describe("finance tool bearer proxy bypass", () => {
     expect(response.headers.get("location")).toContain("/login");
   });
 });
+
+it("routes only the exact classification POST to write authentication", () => {
+  const path = "/api/tools/classification-apply";
+  const request = (pathname: string, method: string, headers?: HeadersInit) =>
+    new NextRequest(new URL(pathname, "http://localhost:4200"), { method, headers });
+  const bearer = { Authorization: "Bearer write-token" };
+
+  expect(proxy(request(path, "POST")).status).toBe(200);
+  expect(proxy(request(path, "GET", bearer)).status).toBe(307);
+  expect(proxy(request(path, "PATCH", bearer)).status).toBe(307);
+  expect(proxy(request(`${path}/other`, "POST", bearer)).status).toBe(307);
+});

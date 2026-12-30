@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "uq_classification_assistant_approval_ref" ON "transaction_classification_decisions" USING btree ("household_id",("evidence"->>'approvalRef')) WHERE "transaction_classification_decisions"."evidence"->>'trigger' = 'assistant_approved';
