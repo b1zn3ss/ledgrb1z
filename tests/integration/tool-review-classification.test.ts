@@ -1,10 +1,13 @@
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LedgrDb } from "@/db";
-import { bankConnections, households, transactions } from "@/db/schema";
+import { bankConnections, households, merchants, transactions } from "@/db/schema";
+import { updateMerchantDefaultCategoryScoped } from "@/actions/merchants";
 import { applyClassificationDecision, CLASSIFICATION_PRIORITY } from "@/lib/categorization/decision-writer";
 import { withHousehold } from "@/lib/household-context";
+import { resolveMerchantIdentityInTransaction } from "@/lib/merchant-identity/resolver";
 import * as categoryQueries from "@/queries/categories";
+import * as evidenceQueries from "@/queries/classification-evidence";
 import * as transactionQueries from "@/queries/transactions";
 import {
   insertAccount,
@@ -20,10 +23,12 @@ import { createTestDb } from "./setup";
 let db: LedgrDb;
 vi.mock("@/db", () => ({ get db() { return db; } }));
 vi.mock("@/lib/auth/session", () => ({ getHouseholdId: vi.fn() }));
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 const TOKEN = "test-machine-token-with-at-least-32-characters";
 const reviewRoute = () => import("@/app/api/tools/review-queue/route");
 const categoriesRoute = () => import("@/app/api/tools/categories/route");
+const PROVIDER_MERCHANT = "private-provider-merchant-id";
 
 function machineRequest(path: string) {
   return new Request(`http://localhost/api/tools/${path}`, {
@@ -56,6 +61,24 @@ describe("read-only classification tools", () => {
   afterAll(async () => {
     await close?.();
   });
+
+  async function resolveMerchant(transactionId: string, owner = householdId) {
+    const result = await withHousehold(owner, (tx) => resolveMerchantIdentityInTransaction(owner, {
+      transactionId,
+      provider: "plaid",
+      displayName: "Example Market",
+      aliasObservation: "EXAMPLE MARKET",
+      identifiers: [{
+        identifierType: "plaid_merchant_entity_id",
+        value: PROVIDER_MERCHANT,
+        source: "provider_merchant",
+        role: "merchant",
+        confidence: null,
+      }],
+    }, tx), db);
+    if (result.status !== "assigned") throw new Error("Expected a verified merchant assignment");
+    return result.merchantId;
+  }
 
   it("matches the Review count and population across dates and classification states", async () => {
     const { GET } = await reviewRoute();
@@ -120,6 +143,10 @@ describe("read-only classification tools", () => {
         currency: "USD", merchantId, merchantName: "Market", categoryId: null, categoryName: null,
         categorySource: null, pending: false, isTransfer: false, transferSource: null,
         hasSplits: false, classificationEligible: true,
+        classificationEvidence: {
+          accountType: "checking", merchantIdentityStatus: "unverified", approvedMerchantDefault: null,
+          historyMatch: null, history: [], historyTruncated: false,
+        },
       },
       expect.objectContaining({ id: assigned.transactionId, categoryId, categoryName: "Groceries", categorySource: "rule", classificationEligible: false }),
       expect.objectContaining({ id: manualClear.transactionId, categoryId: null, categorySource: "manual", classificationEligible: false }),
@@ -135,6 +162,169 @@ describe("read-only classification tools", () => {
     }
     const [clear] = await db.select().from(transactions).where(eq(transactions.id, manualClear.transactionId));
     expect(clear).toMatchObject({ reviewed: false, categoryId: null, categorySource: "manual" });
+    expect(page.transactions.filter((row: { classificationEligible: boolean }) => !row.classificationEligible)
+      .every((row: object) => !("classificationEvidence" in row))).toBe(true);
+  });
+
+  it("keeps approved defaults and conflicting verified history with separate provenance", async () => {
+    const { GET } = await reviewRoute();
+    const { accountId } = await insertAccount(db, householdId, { type: "credit" });
+    const { groupId } = await insertCategoryGroup(db, householdId);
+    const groceries = (await insertCategory(db, householdId, groupId, { name: "Groceries" })).categoryId;
+    const pharmacy = (await insertCategory(db, householdId, groupId, { name: "Pharmacy" })).categoryId;
+    const candidate = await insertTransaction(db, householdId, accountId);
+    const merchantId = await resolveMerchant(candidate.transactionId);
+    await db.update(merchants).set({ categoryId: groceries }).where(eq(merchants.id, merchantId));
+    const beforeApproval = await (await GET(machineRequest("review-queue"))).json();
+    expect(beforeApproval.transactions[0].classificationEvidence).toMatchObject({
+      merchantIdentityStatus: "verified", approvedMerchantDefault: null,
+    });
+    await updateMerchantDefaultCategoryScoped(householdId, merchantId, groceries, db);
+    const first = await insertTransaction(db, householdId, accountId, { date: "2026-03-08" });
+    await resolveMerchant(first.transactionId);
+    await applyClassificationDecision(householdId, {
+      transactionId: first.transactionId,
+      categoryId: groceries,
+      source: "manual",
+      decisionPriority: CLASSIFICATION_PRIORITY.manual,
+      evidence: { version: 1, kind: "manual", trigger: "single", category: { id: groceries, name: "Groceries" } },
+    }, db);
+    for (const [categoryId, categorySource, date, reviewed] of [
+      [groceries, "manual", "2026-04-08", true],
+      [pharmacy, "manual", "2026-04-07", true],
+      [groceries, "rule", "2026-04-09", true],
+      [pharmacy, "pfc", "2026-04-10", false],
+      [pharmacy, "ai", "2026-04-11", true],
+      [pharmacy, "ai_low_confidence", "2026-04-12", true],
+    ] as const) {
+      const history = await insertTransaction(db, householdId, accountId, { categoryId, categorySource, date, reviewed });
+      await resolveMerchant(history.transactionId);
+    }
+    // A known merchant record does not verify a legacy transaction link.
+    await insertTransaction(db, householdId, accountId, {
+      merchantId, categoryId: pharmacy, categorySource: "manual", reviewed: true,
+    });
+    const queue = await (await GET(machineRequest("review-queue"))).json();
+    const row = queue.transactions.find((row: { id: string }) => row.id === candidate.transactionId);
+    expect(row.classificationEvidence).toEqual({
+      accountType: "credit",
+      merchantIdentityStatus: "verified",
+      approvedMerchantDefault: { categoryId: groceries, categoryName: "Groceries" },
+      historyMatch: "verified_merchant",
+      history: [
+        { categoryId: groceries, categoryName: "Groceries", source: "manual", count: 2, mostRecentDate: "2026-04-08" },
+        { categoryId: pharmacy, categoryName: "Pharmacy", source: "manual", count: 1, mostRecentDate: "2026-04-07" },
+        { categoryId: groceries, categoryName: "Groceries", source: "rule", count: 1, mostRecentDate: "2026-04-09" },
+      ],
+      historyTruncated: false,
+    });
+    expect(JSON.stringify(queue)).not.toContain(PROVIDER_MERCHANT);
+  });
+
+  it("uses exact original descriptions on the same account, currency, and direction without verifying the merchant", async () => {
+    const { GET } = await reviewRoute();
+    const { accountId } = await insertAccount(db, householdId);
+    const { accountId: otherAccountId } = await insertAccount(db, householdId);
+    const { groupId } = await insertCategoryGroup(db, householdId);
+    const { categoryId } = await insertCategory(db, householdId, groupId, { name: "Dining" });
+    const { merchantId } = await insertMerchant(db, householdId, {
+      identityStatus: "provider_verified", categoryId, categoryDefaultApprovedAt: new Date(),
+    });
+    const originalName = "SHOP 1234";
+    const candidate = await insertTransaction(db, householdId, accountId, { originalName, merchantId });
+    const history = { originalName, merchantId, categoryId, categorySource: "manual", reviewed: true };
+    await insertTransaction(db, householdId, accountId, { ...history, name: "Different Clean Name", date: "2026-04-06" });
+    await insertTransaction(db, householdId, accountId, { ...history, originalName: "SHOP 1235" });
+    await insertTransaction(db, householdId, accountId, { ...history, currency: "CAD" });
+    await insertTransaction(db, householdId, accountId, { ...history, normalizedAmount: -1000 });
+    await insertTransaction(db, householdId, accountId, { ...history, categorySource: "rule" });
+    await insertTransaction(db, householdId, otherAccountId, history);
+
+    const queue = await (await GET(machineRequest("review-queue"))).json();
+    expect(queue.transactions[0]).toMatchObject({
+      id: candidate.transactionId,
+      classificationEvidence: {
+        accountType: "checking", merchantIdentityStatus: "unverified", approvedMerchantDefault: null,
+        historyMatch: "exact_description",
+        history: [{ categoryId, categoryName: "Dining", source: "manual", count: 1, mostRecentDate: "2026-04-06" }],
+        historyTruncated: false,
+      },
+    });
+  });
+
+  it("excludes other households and transactions outside ordinary classification", async () => {
+    const { GET } = await reviewRoute();
+    const { accountId } = await insertAccount(db, householdId);
+    const { groupId } = await insertCategoryGroup(db, householdId);
+    const { categoryId } = await insertCategory(db, householdId, groupId);
+    const { accountId: foreignAccount } = await insertAccount(db, otherHouseholdId, { type: "loan" });
+    const { groupId: foreignGroup } = await insertCategoryGroup(db, otherHouseholdId);
+    const { categoryId: foreignCategory } = await insertCategory(db, otherHouseholdId, foreignGroup, { name: "Private category" });
+    const candidate = await insertTransaction(db, householdId, accountId);
+    await resolveMerchant(candidate.transactionId);
+    const foreignCandidate = await insertTransaction(db, householdId, foreignAccount);
+    const foreign = await insertTransaction(db, otherHouseholdId, foreignAccount, {
+      categoryId: foreignCategory, categorySource: "manual", reviewed: true,
+    });
+    await resolveMerchant(foreign.transactionId, otherHouseholdId);
+    const fallback = await insertTransaction(db, householdId, accountId, { originalName: "FALLBACK" });
+    // A foreign row can reference an owned account and category at the FK level.
+    await insertTransaction(db, otherHouseholdId, accountId, {
+      originalName: "FALLBACK", categoryId, categorySource: "manual", reviewed: true,
+    });
+    for (const overrides of [
+      { isHidden: true }, { deletedAt: new Date() }, { pending: true }, { isTransfer: true },
+      { transferSource: "suggested" as const },
+    ]) {
+      const history = await insertTransaction(db, householdId, accountId, {
+        ...overrides, categoryId, categorySource: "manual", reviewed: true,
+      });
+      await resolveMerchant(history.transactionId);
+    }
+    const split = await insertTransaction(db, householdId, accountId, {
+      categoryId, categorySource: "manual", reviewed: true,
+    });
+    await resolveMerchant(split.transactionId);
+    await insertTransactionSplit(db, split.transactionId, categoryId, 1000);
+    const foreignAssignment = await insertTransaction(db, householdId, accountId, {
+      categoryId: foreignCategory, categorySource: "manual", reviewed: true,
+    });
+    await resolveMerchant(foreignAssignment.transactionId);
+
+    const response = await GET(machineRequest("review-queue"));
+    expect(response.status).toBe(200);
+    const queue = await response.json();
+    expect(queue.transactions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: candidate.transactionId, classificationEvidence: {
+        accountType: "checking", merchantIdentityStatus: "verified", approvedMerchantDefault: null,
+        historyMatch: null, history: [], historyTruncated: false,
+      } }),
+      expect.objectContaining({ id: foreignCandidate.transactionId, classificationEvidence: expect.objectContaining({
+        accountType: null, history: [],
+      }) }),
+      expect.objectContaining({ id: fallback.transactionId, classificationEvidence: expect.objectContaining({ history: [] }) }),
+    ]));
+    expect(JSON.stringify(queue)).not.toContain(foreignCategory);
+  });
+
+  it("caps history groups and signals when qualifying groups were omitted", async () => {
+    const { GET } = await reviewRoute();
+    const { accountId } = await insertAccount(db, householdId);
+    const { groupId } = await insertCategoryGroup(db, householdId);
+    await insertTransaction(db, householdId, accountId);
+    for (let day = 1; day <= 21; day++) {
+      const { categoryId } = await insertCategory(db, householdId, groupId, { name: `Category ${day}` });
+      await insertTransaction(db, householdId, accountId, {
+        categoryId, categorySource: "manual", reviewed: true, date: `2026-04-${String(day).padStart(2, "0")}`,
+      });
+    }
+
+    const queue = await (await GET(machineRequest("review-queue"))).json();
+    const { history, historyTruncated } = queue.transactions[0].classificationEvidence;
+    expect(history).toHaveLength(20);
+    expect(history[0]).toMatchObject({ mostRecentDate: "2026-04-21", count: 1 });
+    expect(history[19]).toMatchObject({ mostRecentDate: "2026-04-02", count: 1 });
+    expect(historyTruncated).toBe(true);
   });
 
   it("paginates deterministically across equal dates and returns the full count on each page", async () => {
@@ -145,16 +335,27 @@ describe("read-only classification tools", () => {
       id, householdId, accountId, date: "2026-05-01", name: id, originalName: id,
       amount: 100, normalizedAmount: -100,
     })));
+    const { groupId } = await insertCategoryGroup(db, householdId);
+    const { categoryId } = await insertCategory(db, householdId, groupId);
+    await insertTransaction(db, householdId, accountId, {
+      originalName: ids[25], normalizedAmount: -100, date: "2026-04-30",
+      categoryId, categorySource: "manual", reviewed: true,
+    });
 
     const first = await (await GET(machineRequest("review-queue"))).json();
     expect(first.totalUnreviewed).toBe(51);
     expect(first.transactions.map((row: { id: string }) => row.id)).toEqual(ids.slice(0, 25));
+    expect(first.transactions[0].classificationEvidence).toMatchObject({ history: [], historyTruncated: false });
     expect(first.nextCursor).toEqual(expect.any(String));
 
     const params = new URLSearchParams({ cursor: first.nextCursor, limit: "50" });
     const second = await (await GET(machineRequest(`review-queue?${params}`))).json();
     expect(second.totalUnreviewed).toBe(51);
     expect(second.transactions.map((row: { id: string }) => row.id)).toEqual(ids.slice(25));
+    expect(second.transactions[0].classificationEvidence).toMatchObject({
+      historyMatch: "exact_description",
+      history: [{ categoryId, source: "manual", count: 1, mostRecentDate: "2026-04-30" }],
+    });
     expect(second.nextCursor).toBeNull();
   });
 
@@ -191,7 +392,9 @@ describe("read-only classification tools", () => {
       throw new Error("PostgreSQL accepted the write");
     }
     if (path === "review-queue") {
-      vi.spyOn(transactionQueries, "getTransactions").mockImplementationOnce((...args) => attemptWrite(args[4]));
+      const { accountId } = await insertAccount(db, householdId);
+      await insertTransaction(db, householdId, accountId);
+      vi.spyOn(evidenceQueries, "getClassificationEvidence").mockImplementationOnce((...args) => attemptWrite(args[2]));
     } else {
       vi.spyOn(categoryQueries, "getCategories").mockImplementationOnce((...args) => attemptWrite(args[1]));
     }
