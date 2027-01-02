@@ -1,6 +1,8 @@
 "use client";
 
 import type { UIMessage } from "ai";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { cn } from "@/lib/utils";
 import { toolPartLabel } from "./chat-message-part";
 
@@ -15,16 +17,26 @@ export function ChatMessage({ message }: Props) {
     <div className={cn("flex", isUser ? "justify-end" : "justify-start")}>
       <div
         className={cn(
-          "max-w-[85%] rounded-lg px-3 py-2 text-sm",
-          isUser ? "bg-primary text-primary-foreground" : "bg-muted",
+          "min-w-0 max-w-full rounded-xl px-3.5 py-2.5 text-sm leading-relaxed break-words",
+          isUser ? "max-w-[88%] bg-primary text-primary-foreground" : "w-full bg-muted/55",
         )}
       >
         {message.parts.map((part, i) => {
           if (part.type === "text") {
             return (
-              <p key={i} className="whitespace-pre-wrap">
-                {part.text}
-              </p>
+              isUser ? <p key={i} className="whitespace-pre-wrap">{part.text}</p> :
+                <div key={i} className="space-y-2 [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_h1]:text-base [&_h2]:text-base [&_h3]:font-semibold [&_h1]:font-semibold [&_h2]:font-semibold [&_li]:my-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto [&_table]:text-xs [&_td]:border-b [&_td]:p-2 [&_th]:border-b [&_th]:p-2 [&_ul]:list-disc [&_ul]:pl-5">
+                  <ReactMarkdown
+                    remarkPlugins={[remarkGfm]}
+                    skipHtml
+                    disallowedElements={["img", "input"]}
+                    components={{ table: ({ children }) => (
+                      <div className="max-w-full overflow-x-auto"><table className="w-full">{children}</table></div>
+                    ) }}
+                  >
+                    {part.text}
+                  </ReactMarkdown>
+                </div>
             );
           }
           const toolLabel = toolPartLabel(part);
