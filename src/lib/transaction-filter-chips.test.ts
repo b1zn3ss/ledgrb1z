@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildFilterChips,
   describeAmountFilter,
@@ -41,6 +41,14 @@ const EMPTY: ChipInput = {
 };
 
 describe("describeDateFilter", () => {
+  beforeEach(() => {
+    vi.setSystemTime(new Date(2026, 5, 15, 12));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("names the preset when the range matches one", () => {
     const { from, to } = dateRangeForPreset("30d");
     expect(describeDateFilter(from, to)).toBe("Last 30 days");
@@ -48,6 +56,7 @@ describe("describeDateFilter", () => {
 
   it("renders both endpoints for a custom range", () => {
     expect(describeDateFilter("2026-03-04", "2026-04-09")).toBe("Mar 4 - Apr 9");
+    expect(describeDateFilter("2025-03-04", "2025-04-09")).toBe("Mar 4, 2025 - Apr 9, 2025");
   });
 
   it("renders an open-ended range from one endpoint", () => {
