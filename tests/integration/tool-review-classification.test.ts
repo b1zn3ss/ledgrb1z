@@ -360,6 +360,39 @@ describe("read-only classification tools", () => {
     expect(second.nextCursor).toBeNull();
   });
 
+  it("scans the same queue with original descriptions and account names in the lightweight matching view", async () => {
+    const { GET } = await reviewRoute();
+    const { accountId } = await insertAccount(db, householdId, { name: "Payroll checking" });
+    const { groupId } = await insertCategoryGroup(db, householdId);
+    const { categoryId } = await insertCategory(db, householdId, groupId);
+    const eligible = await insertTransaction(db, householdId, accountId, {
+      date: "2026-05-02", name: "Cleaned deposit", originalName: "ACH HIG Manco 01",
+      amount: -400000, normalizedAmount: 400000,
+    });
+    const protectedRow = await insertTransaction(db, householdId, accountId, {
+      date: "2026-05-01", name: "Cleaned deposit", originalName: "ACH HIG Manco 02", categoryId,
+    });
+
+    const firstResponse = await GET(machineRequest("review-queue?view=match&limit=1"));
+    expect(firstResponse.status).toBe(200);
+    const first = await firstResponse.json();
+    expect(first.totalUnreviewed).toBe(2);
+    expect(first.transactions[0]).toMatchObject({
+      id: eligible.transactionId, originalName: "ACH HIG Manco 01", name: "Cleaned deposit",
+      accountId, accountName: "Payroll checking", hasCategory: false, amountCents: 400000,
+      classificationEligible: true, classificationRevision: expect.stringMatching(/^[\da-f]{64}$/),
+    });
+    expect(first.transactions[0]).not.toHaveProperty("classificationEvidence");
+    const params = new URLSearchParams({ view: "match", limit: "1", cursor: first.nextCursor });
+    const second = await (await GET(machineRequest(`review-queue?${params}`))).json();
+    expect(second.totalUnreviewed).toBe(2);
+    expect(second.nextCursor).toBeNull();
+    expect(second.transactions[0]).toMatchObject({
+      id: protectedRow.transactionId, originalName: "ACH HIG Manco 02", hasCategory: true, classificationEligible: false,
+    });
+    expect(second.transactions[0]).not.toHaveProperty("classificationRevision");
+  });
+
   it("returns only the household taxonomy and its classification semantics", async () => {
     const { GET } = await categoriesRoute();
     const { groupId } = await insertCategoryGroup(db, householdId, { name: "Income" });

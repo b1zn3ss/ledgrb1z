@@ -162,6 +162,8 @@ describe("machine authentication on the trusted finance routes", () => {
     `cursor=${encodeURIComponent(Buffer.from('{"date":"2026-02-28","id":"txn"}').toString("base64") + "!")}`,
     "cursor=one&cursor=two",
     "dateFrom=2026-09-01",
+    "view=unknown",
+    "view=match&view=match",
     "householdId=other",
   ])("rejects invalid review queue parameters (%s)", async (query) => {
     const { GET } = await import("./review-queue/route");

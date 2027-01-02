@@ -358,6 +358,10 @@ To enable approvals, use the Phase 3A write configuration on Ledgr and the match
 
 Ledgr proxies the harness's versioned `POST /v1/native-chat` contract through `POST /api/ai/review` for controls and status polling. Handled conversation turns use the existing `/api/ai/chat` stream with a validated `data-review` part. Both carry the same structured review view, including progress, outcome counts, rows, category choices, and approval state. Ordinary chat responses still use the existing provider stream. The [Finance Harness README](https://github.com/b1zn3ss/finance-harness#ledgr-native-chat-interface) describes the request actions, response fields, and Open WebUI fallback.
 
+For a filtered bulk preview, describe which queue items to match and which household categories to use. For example, “Find all inflows with HIG Manco in the original description. Classify amounts of at least $3,900 as Salary and smaller amounts as Other Income.” The harness scans the whole queue through the read-only `GET /api/tools/review-queue?view=match` view. This projection includes the original description, account identity, category presence, and the same eligibility and revision fields as the standard queue. It uses the same household authorization and skips historical evidence loading.
+
+A native preview supports up to 250 assignments. Ledgr applies groups of at most 25 atomically and shows progress across the complete operation. A later conflict leaves earlier decisions recorded. **Retry and continue** replays the outstanding batch after an ambiguous outcome, then continues the approved operation. **Preview remaining assignments** retains unblocked assignments after a definitive conflict and requires confirmation of the new preview. The query summary shows matched, eligible, protected and unassigned rows. A queue change or an incomplete scan prevents that scan from creating a preview.
+
 Review state lives in the harness process. Restart the review after a service restart or session expiry. For ambiguous write outcomes, use **Retry same batch** to preserve the original approvals and retrieve any decisions Ledgr already recorded.
 
 ## Development

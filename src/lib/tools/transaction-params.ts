@@ -140,9 +140,13 @@ export function parseToolTransactionParams(
 
 export function parseToolReviewQueueParams(params: URLSearchParams) {
   for (const key of params.keys()) {
-    if ((key !== "limit" && key !== "cursor") || params.getAll(key).length !== 1) {
-      return { success: false, message: "Only limit and cursor are supported, once each" } as const;
+    if (!["limit", "cursor", "view"].includes(key) || params.getAll(key).length !== 1) {
+      return { success: false, message: "Only limit, cursor and view are supported, once each" } as const;
     }
+  }
+  const view = params.get("view");
+  if (view !== null && view !== "match") {
+    return { success: false, message: "view must be match when provided" } as const;
   }
 
   const limitParam = params.get("limit") ?? "25";
@@ -160,5 +164,5 @@ export function parseToolReviewQueueParams(params: URLSearchParams) {
     }
   }
 
-  return { success: true, data: { limit, cursor } } as const;
+  return { success: true, data: { limit, cursor, view } } as const;
 }

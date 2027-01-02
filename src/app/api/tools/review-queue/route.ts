@@ -15,7 +15,7 @@ export async function GET(request: Request) {
   const parsed = parseToolReviewQueueParams(new URL(request.url).searchParams);
   if (!parsed.success) return invalidFinanceToolRequest(parsed.message);
 
-  const { limit, cursor } = parsed.data;
+  const { limit, cursor, view } = parsed.data;
   return runFinanceToolRead(resolved.caller, async (householdId, tx) => {
     const filters = { reviewed: false };
     const page = await getTransactions(householdId, filters, limit, cursor, tx, true);
@@ -41,8 +41,17 @@ export async function GET(request: Request) {
         hasSplits: row.hasSplits,
         classificationEligible,
         classificationRevision: classificationEligible ? row.classificationRevision : undefined,
+        ...(view === "match" && {
+          originalName: row.originalName,
+          accountId: row.accountName ? row.accountId : null,
+          accountName: row.accountName,
+          hasCategory: row.categoryId !== null,
+        }),
       };
     });
+    if (view === "match") {
+      return { transactions, nextCursor: page.nextCursor, totalUnreviewed: count };
+    }
     const eligibleIds = transactions.filter((row) => row.classificationEligible).map((row) => row.id);
     const evidence = await getClassificationEvidence(householdId, eligibleIds, tx);
 

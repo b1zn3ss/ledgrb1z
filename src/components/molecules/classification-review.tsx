@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
-import type { ReviewAction, ReviewReply } from "@/lib/ai/chat/review-contract";
+import { MAX_PREVIEW_ITEMS, type ReviewAction, type ReviewReply } from "@/lib/ai/chat/review-contract";
 import { centsToSignedDisplay } from "@/lib/money";
 
 const labels = {
@@ -35,7 +35,9 @@ export function ClassificationReview({ reply, busy, run }: Props) {
   const [selection, setSelection] = useState<Record<number, string | null>>({});
   const review = reply.review;
   if (!review) return null;
-  const { approval, counts } = review;
+  const { approval, counts, query } = review;
+  const completed = approval?.assignments.filter((item) => item.status !== null).length ?? 0;
+  const remainingId = approval?.remainingId;
   const previewId = approval?.id;
   const running = review.status === "running";
   const editable = reply.writesEnabled && !running && approval?.state !== "retry";
@@ -73,10 +75,11 @@ export function ClassificationReview({ reply, busy, run }: Props) {
     <section aria-label="Classification review" className="min-w-0 space-y-3">
       <Card size="sm">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2"><ListChecks className="size-4" /> Classification review</CardTitle>
+          <CardTitle className="flex items-center gap-2"><ListChecks className="size-4" /> {query ? "Queue matches" : "Classification review"}</CardTitle>
           <CardDescription aria-live="polite">
             {running && <LoaderCircle aria-hidden="true" className="mr-1 inline size-3 animate-spin" />}
             {running ? (review.retrying ? "Retrying unresolved items" : "Review in progress") :
+              query ? "Queue search complete" :
               review.status === "exhausted" ? (review.coverageIncomplete ? "Review ended with incomplete coverage" : "Queue review complete") :
                 review.status === "stopped" ? "Review stopped" :
                   review.status === "cancelled" ? "Review cancelled" : "Review paused"}
@@ -85,20 +88,25 @@ export function ClassificationReview({ reply, busy, run }: Props) {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          <div className="flex flex-wrap gap-1.5">
+          {query ? <div className="flex flex-wrap gap-1.5">
+            <Badge variant="secondary">{query.matched} matched</Badge>
+            <Badge variant="outline">{query.eligible} eligible</Badge>
+            <Badge variant="outline">{query.protected} protected or ineligible</Badge>
+            {query.unassigned > 0 && <Badge variant="outline">{query.unassigned} without a category</Badge>}
+          </div> : <div className="flex flex-wrap gap-1.5">
             <Badge variant="secondary">{counts.recommended} suggested</Badge>
             <Badge variant="outline" className="text-warning-foreground">{counts.uncertain} uncertain</Badge>
             <Badge variant="outline">{counts.abstained} abstained</Badge>
             {counts.applied > 0 && <Badge variant="outline">{counts.applied} applied</Badge>}
             {counts.failed + counts.unavailable > 0 && <Badge variant="outline">{counts.failed + counts.unavailable} unresolved</Badge>}
-          </div>
+          </div>}
           <div className="flex flex-wrap gap-2">
             {running && <Button size="sm" variant="outline" disabled={busy} onClick={() => void run({ action: "cancel_review" })}>Stop review</Button>}
             {!running && ["paused", "cancelled"].includes(review.status) &&
               <Button size="sm" variant="outline" disabled={busy} onClick={() => void run({ action: "continue" })}>Continue review</Button>}
             {!running && counts.failed > 0 &&
               <Button size="sm" variant="outline" disabled={busy} onClick={() => void run({ action: "retry_review" })}>Retry unresolved</Button>}
-            {!running && (review.status === "stopped" || counts.unavailable > 0 || approval?.state === "conflict") &&
+            {!running && (review.status === "stopped" || (!query && counts.unavailable > 0) || approval?.state === "conflict") &&
               <Button size="sm" variant="outline" disabled={busy} onClick={() => void run({ action: "all" })}>Start fresh review</Button>}
           </div>
           <details className="text-xs text-muted-foreground">
@@ -112,16 +120,20 @@ export function ClassificationReview({ reply, busy, run }: Props) {
       {approval && (
         <Card size="sm" aria-label="Approval preview" className="border border-primary/20 bg-primary/5">
           <CardHeader>
-            <CardTitle>{approvalTitles[approval.state]}</CardTitle>
+            <CardTitle>{completed > 0 && ["conflict", "retry"].includes(approval.state)
+              ? "Classifications partially completed" : approvalTitles[approval.state]}</CardTitle>
             <CardDescription>
               {approval.state === "ready" && "Check the category for each transaction before applying."}
-              {approval.state === "retry" && "Ledgr may have accepted this batch. Retry the same batch to verify it."}
-              {approval.state === "conflict" && "Review the current transaction or category before creating a new preview."}
+              {approval.state === "retry" && "Retry to verify the last batch and continue the approved operation."}
+              {approval.state === "conflict" && "The conflicting batch stopped execution. Completed assignments are recorded below."}
+              {(approval.batchCount ?? 0) > 1 && (
+                <span className="mt-1 block">{completed} of {approval.assignments.length} confirmed · {approval.batchCount} batches</span>
+              )}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             {approval.assignments.length > 0 && (
-              <ul className="divide-y overflow-hidden rounded-lg border bg-card">
+              <ul className="max-h-72 divide-y overflow-y-auto rounded-lg border bg-card">
                 {approval.assignments.map((item) => (
                   <li key={item.number} className="space-y-1.5 px-3 py-2">
                     <div className="flex flex-wrap items-baseline justify-between gap-x-2">
@@ -131,7 +143,13 @@ export function ClassificationReview({ reply, busy, run }: Props) {
                     <p className="break-words text-xs text-muted-foreground">
                       #{item.number} · {item.date} · <span className="font-medium text-foreground">{item.category}</span> · {item.group}
                       {item.status === "already_applied" && " · Already applied"}
+                      {item.status === "applied" && " · Applied"}
+                      {item.execution === "blocked" && " · Needs fresh review or correction"}
+                      {item.execution === "unknown" && " · Outcome unverified"}
+                      {item.execution === "pending" && approval.state === "conflict" && " · Not applied"}
                     </p>
+                    {item.originalDescription && item.originalDescription !== item.name &&
+                      <p className="break-words text-xs text-muted-foreground">{item.originalDescription}</p>}
                     {item.decisionId && <details className="text-xs text-muted-foreground">
                       <summary className="cursor-pointer">Decision details</summary>
                       <p className="break-all font-mono">{item.decisionId}</p>
@@ -152,7 +170,11 @@ export function ClassificationReview({ reply, busy, run }: Props) {
             )}
             {previewId && approval.state === "retry" &&
               <Button disabled={busy || !reply.writesEnabled}
-                onClick={() => void run({ action: "retry", previewId })}>Retry same batch</Button>}
+                onClick={() => void run({ action: "retry", previewId })}>
+                {(approval.batchCount ?? 0) > 1 ? "Retry and continue" : "Retry same batch"}
+              </Button>}
+            {remainingId && <Button variant="outline" disabled={busy || !reply.writesEnabled}
+              onClick={() => void run({ action: "remaining", previewId: remainingId })}>Preview remaining assignments</Button>}
           </CardContent>
         </Card>
       )}
@@ -169,10 +191,10 @@ export function ClassificationReview({ reply, busy, run }: Props) {
                 <Button size="sm" variant="outline" disabled={busy || available.length === 0} onClick={togglePage}>
                   {selectedPage ? "Clear page selection" : "Select suggested on page"}
                 </Button>
-                <Button size="sm" disabled={busy || selected.length === 0 || selected.length > 25} onClick={() => void preview()}>
+                <Button size="sm" disabled={busy || selected.length === 0 || selected.length > MAX_PREVIEW_ITEMS} onClick={() => void preview()}>
                   Preview{selected.length > 0 ? ` (${selected.length})` : ""}
                 </Button>
-                {selected.length > 25 && <p className="text-xs text-destructive" role="status">Choose up to 25 transactions.</p>}
+                {selected.length > MAX_PREVIEW_ITEMS && <p className="text-xs text-destructive" role="status">Choose up to {MAX_PREVIEW_ITEMS} transactions.</p>}
               </div>
             )}
             <ul className="divide-y overflow-hidden rounded-lg border">
@@ -192,7 +214,8 @@ export function ClassificationReview({ reply, busy, run }: Props) {
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant={row.outcome === "uncertain" ? "outline" : "secondary"}>{labels[row.outcome]}</Badge>
+                    <Badge variant={row.outcome === "uncertain" ? "outline" : "secondary"}>{query && row.outcome === "recommended" ? "Matches criteria" :
+                      query && row.priorOutcome === "protected" ? "Protected or ineligible" : labels[row.outcome]}</Badge>
                     {row.category && <span className="min-w-0 break-words text-xs">{row.category}</span>}
                   </div>
                   {editable && row.selectable && reply.categories.length > 0 && (
@@ -217,6 +240,9 @@ export function ClassificationReview({ reply, busy, run }: Props) {
                     <Button variant="ghost" size="xs" disabled={busy} onClick={() => choose(row.number, false)}>Remove selection</Button>}
                   <details className="text-xs text-muted-foreground">
                     <summary className="cursor-pointer">Supporting evidence</summary>
+                    {row.originalDescription && <p className="mt-1 break-words">Original description: {row.originalDescription}</p>}
+                    {row.account && <p className="mt-1 break-words">Account: {row.account}</p>}
+                    {row.currentCategory && <p className="mt-1 break-words">Current category: {row.currentCategory}</p>}
                     {row.reason && <p className="mt-1 break-words">{row.reason}</p>}
                     <p className="mt-1 break-words">{row.evidence}</p>
                   </details>
