@@ -9,9 +9,12 @@ import {
 } from "ai";
 import { getSession, getHouseholdId } from "@/lib/auth/session";
 import { guardDemoMode } from "@/lib/demo-mode";
-import { getAiConfig, createAiModel } from "@/lib/ai/config";
+import { getAiConfig } from "@/lib/ai/config";
+import { createUserModel } from "@/lib/ai/provider";
 import { financialTools } from "@/lib/ai/chat/tools";
-import { reviewChatAccess, sameOriginJson, sendReviewTurn } from "@/lib/ai/chat/review-server";
+import {
+  isFinanceHarnessHousehold, reviewChatAccess, sameOriginJson, sendReviewTurn, usesNativeHarness,
+} from "@/lib/ai/chat/review-server";
 import type { ReviewReply } from "@/lib/ai/chat/review-contract";
 import { buildSystemPrompt } from "@/lib/ai/chat/system-prompt";
 
@@ -34,10 +37,19 @@ export async function POST(request: Request) {
   if (!Array.isArray(body?.messages)) return Response.json({ error: "Invalid chat request." }, { status: 400 });
   const { messages }: { messages: UIMessage[] } = body;
   const config = getAiConfig();
-  const access = await reviewChatAccess();
-  if (access && typeof body.id === "string" && body.id.length >= 1 && body.id.length <= 128 &&
-      body.trigger !== "regenerate-message" && messages.at(-1)?.role === "user") {
-    if (!sameOriginJson(request)) return Response.json({ error: "Invalid chat origin." }, { status: 403 });
+  const sharedHarness = usesNativeHarness(config);
+  const harnessProvider = sharedHarness || (config?.aiProvider === "custom" && config.aiModel === "finance-assistant");
+  const householdId = await getHouseholdId();
+  if (harnessProvider && !isFinanceHarnessHousehold(householdId)) {
+    return Response.json({ error: "Finance chat is unavailable for this household." }, { status: 403 });
+  }
+  const access = await reviewChatAccess(householdId);
+  const nativeTurn = typeof body.id === "string" && body.id.length >= 1 && body.id.length <= 128 &&
+    body.trigger !== "regenerate-message" && messages.at(-1)?.role === "user";
+  if ((harnessProvider || (access && nativeTurn)) && !sameOriginJson(request)) {
+    return Response.json({ error: "Invalid chat origin." }, { status: 403 });
+  }
+  if (access && nativeTurn) {
     const history = messages.slice(-20).flatMap((message) =>
       (message.role === "user" || message.role === "assistant") && Array.isArray(message.parts)
         ? [{ role: message.role, content: message.parts.flatMap((part) =>
@@ -48,7 +60,7 @@ export async function POST(request: Request) {
       ? body.reviewReplyTo : undefined;
     try {
       const result = await sendReviewTurn(access, session.user.id, body.id, {
-        action: "message", messages: history, replyTo, delegateOther: Boolean(config),
+        action: "message", messages: history, replyTo, delegateOther: Boolean(config && !sharedHarness),
       });
       if (result.status === 200 && result.reply.handled) {
         const reply = result.reply;
@@ -65,30 +77,32 @@ export async function POST(request: Request) {
           }),
         });
       }
-      if (result.status === 409 || (result.status !== 200 && replyTo)) {
+      if (result.status !== 200) {
         return Response.json({ error: "The review assistant is busy or unavailable. Check the review before retrying." },
           { status: result.status });
       }
     } catch {
-      if (replyTo) return Response.json({ error: "The review assistant is unavailable." }, { status: 502 });
+      return Response.json({ error: "The review assistant is unavailable." }, { status: 502 });
     }
   }
 
-  const model = createAiModel();
+  if (sharedHarness) {
+    return nativeTurn
+      ? Response.json({ error: "The review assistant is unavailable." }, { status: 502 })
+      : Response.json({ error: "Send a new chat message to use the finance assistant." }, { status: 400 });
+  }
 
-  if (!config || !model) {
+  if (!config) {
     return Response.json(
       { error: "AI not configured. Set AI_PROVIDER and AI_MODEL in your .env file." },
       { status: 400 },
     );
   }
 
-
-  const householdId = await getHouseholdId();
   const tools = config.toolCalling ? financialTools(householdId) : undefined;
 
   const result = streamText({
-    model,
+    model: createUserModel(config),
     instructions: await buildSystemPrompt(householdId),
     messages: await convertToModelMessages(messages),
     ...(tools ? { tools, stopWhen: isStepCount(5) } : {}),

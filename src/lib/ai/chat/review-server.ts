@@ -1,11 +1,32 @@
 import { getHouseholdId } from "@/lib/auth/session";
+import type { ProviderConfig } from "@/lib/ai/provider";
 import { reviewReply, type ReviewTurn } from "./review-contract";
 
-export async function reviewChatAccess() {
+function endpoint(baseUrl: string, path: string) {
+  return new URL(path, `${baseUrl.replace(/\/+$/, "")}/`);
+}
+
+export function usesNativeHarness(config: ProviderConfig | null) {
+  const baseUrl = process.env.FINANCE_HARNESS_URL;
+  if (config?.aiProvider !== "custom" || !config.aiBaseUrl || !baseUrl) return false;
+  try {
+    const ordinary = endpoint(config.aiBaseUrl, "chat/completions");
+    const harness = endpoint(baseUrl, "v1/chat/completions");
+    return ordinary.origin === harness.origin && ordinary.pathname === harness.pathname;
+  } catch {
+    return false;
+  }
+}
+
+export function isFinanceHarnessHousehold(householdId: string) {
+  const configured = process.env.FINANCE_TOOL_HOUSEHOLD_ID?.trim();
+  return Boolean(configured && householdId === configured);
+}
+
+export async function reviewChatAccess(householdId?: string) {
   const baseUrl = process.env.FINANCE_HARNESS_URL;
   const apiKey = process.env.FINANCE_HARNESS_API_KEY;
-  const reviewHousehold = process.env.FINANCE_TOOL_HOUSEHOLD_ID?.trim();
-  if (!baseUrl || !apiKey || !reviewHousehold || reviewHousehold !== await getHouseholdId()) return null;
+  if (!baseUrl || !apiKey || !isFinanceHarnessHousehold(householdId ?? await getHouseholdId())) return null;
   return { baseUrl, apiKey };
 }
 
@@ -21,7 +42,7 @@ export async function sendReviewTurn(
   access: NonNullable<Awaited<ReturnType<typeof reviewChatAccess>>>,
   owner: string, conversation: string, turn: ReviewTurn,
 ) {
-  const response = await fetch(new URL("v1/native-chat", access.baseUrl.replace(/\/?$/, "/")), {
+  const response = await fetch(endpoint(access.baseUrl, "v1/native-chat"), {
     method: "POST",
     headers: { Authorization: `Bearer ${access.apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({ ...turn, owner, conversation }),
