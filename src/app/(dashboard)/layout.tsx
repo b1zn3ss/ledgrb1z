@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { getSession } from "@/lib/auth/session";
+import { reviewChatAccess } from "@/lib/ai/chat/review-server";
 import { isAiConfigured } from "@/lib/ai/config";
 import { DashboardShell } from "@/components/organisms/dashboard-shell";
 import { ChatPanelLoader } from "@/components/organisms/chat-panel-loader";
@@ -19,7 +20,8 @@ export default async function DashboardLayout({
   }
 
   const cookieStore = await cookies();
-  const hasAiConfigured = isAiConfigured();
+  const hasReviewChat = Boolean(await reviewChatAccess());
+  const hasAiConfigured = isAiConfigured() || hasReviewChat;
   const sidebarDefaultOpen = cookieStore.get("sidebar_state")?.value !== "false";
 
   return (
@@ -31,7 +33,7 @@ export default async function DashboardLayout({
       >
         {children}
       </DashboardShell>
-      <ChatPanelLoader hasAiConfigured={hasAiConfigured} />
+      <ChatPanelLoader hasAiConfigured={hasAiConfigured} hasReviewChat={hasReviewChat} />
     </>
   );
 }

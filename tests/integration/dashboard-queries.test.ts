@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { v4 as uuid } from "uuid";
 import { createTestDb } from "./setup";
 import {
@@ -381,6 +381,15 @@ describe("getMonthlySpending", () => {
 });
 
 describe("getCashFlow", () => {
+  beforeEach(() => {
+    // Keep database I/O timers real while fixing the query's local date.
+    vi.setSystemTime(new Date(2027, 0, 15, 12));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("separates liquid cash in and cash out by month using transaction sign", async () => {
     const { householdId } = await insertHousehold(db);
     const { accountId } = await insertAccount(db, householdId);
@@ -391,15 +400,8 @@ describe("getCashFlow", () => {
       isIncome: true,
     });
 
-    // Current month and previous month both fall inside the getCashFlow(3)
-    // window no matter when the suite runs.
-    const thisMonth = new Date().toISOString().slice(0, 7);
-    const lastMonth = (() => {
-      const d = new Date();
-      d.setUTCDate(1);
-      d.setUTCMonth(d.getUTCMonth() - 1);
-      return d.toISOString().slice(0, 7);
-    })();
+    const thisMonth = monthsAgo(0);
+    const lastMonth = monthsAgo(1);
 
     await insertTransaction(db, householdId, accountId, {
       date: `${thisMonth}-05`,
@@ -407,10 +409,17 @@ describe("getCashFlow", () => {
       amount: 4000,
     });
     await insertTransaction(db, householdId, accountId, {
-      date: `${thisMonth}-01`,
+      date: `${thisMonth}-15`,
       normalizedAmount: 150000,
       amount: -150000,
       categoryId: incomeCatId,
+    });
+
+    // Tomorrow's expense falls in the same month but outside the query's cutoff.
+    await insertTransaction(db, householdId, accountId, {
+      date: `${thisMonth}-16`,
+      normalizedAmount: -9000,
+      amount: 9000,
     });
 
     await insertTransaction(db, householdId, accountId, {
@@ -440,7 +449,7 @@ describe("getCashFlow", () => {
     const { householdId } = await insertHousehold(db);
     const { accountId } = await insertAccount(db, householdId);
 
-    const thisMonth = new Date().toISOString().slice(0, 7);
+    const thisMonth = monthsAgo(0);
 
     await insertTransaction(db, householdId, accountId, {
       date: `${thisMonth}-05`,

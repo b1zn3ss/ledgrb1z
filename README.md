@@ -341,10 +341,24 @@ Migrations run automatically on container startup.
 | `PLAID_WEBHOOK_URL` | No | -- | Public URL for Plaid webhooks (webhook mode) |
 | `SCHEDULER_SIMPLEFIN_SYNC_CRON` | No | `45 4 * * *` | Daily SimpleFIN account sync (no webhooks, so this is the only sync trigger) |
 | `AI_PROVIDER` | No | -- | `openai`, `anthropic`, `google`, or `custom` |
+| `FINANCE_HARNESS_URL` | No | -- | Server-only base URL for the Phase 3B.1 Finance Harness native chat API |
+| `FINANCE_HARNESS_API_KEY` | No | -- | Server-only bearer key matching the harness API key |
 | `AI_API_KEY` | No | -- | Provider API key for AI chat & categorization |
 | `MCP_ENABLED` | No | `false` | Enable the MCP endpoint for AI agents |
 
 See [`.env.example`](.env.example) for all options.
+
+## Native classification chat
+
+Set `FINANCE_HARNESS_URL` and `FINANCE_HARNESS_API_KEY` in Ledgr's server environment. The authenticated Ledgr household must match `FINANCE_TOOL_HOUSEHOLD_ID`. Open Ledgr AI and choose **Review queue**, or ask for a review in natural language. You can ask about the evidence, select suggestions, correct a category, and inspect the assignments before applying them. The chat works in read-only mode with classification writes disabled. The normal chat provider remains available for unrelated questions.
+
+When `AI_PROVIDER=custom`, `AI_MODEL=finance-assistant`, and `AI_BASE_URL` points to the same harness (for example, `http://finance-harness:8000/v1` with `FINANCE_HARNESS_URL=http://finance-harness:8000`), native chat handles ordinary finance questions too. Both native and ordinary harness chat require the configured household. A separate provider receives the question only after a successful handoff from native chat or when native chat is unavailable for that household. A failed native request returns an error and never replays through the ordinary provider.
+
+To enable approvals, use the Phase 3A write configuration on Ledgr and the matching dedicated write token and enable flag on Finance Harness. The browser receives a server-created preview token scoped to its session and chat. The server applies only the assignments in that current preview. Concurrent requests and stale tokens cannot change it. Ledgr still checks eligibility, category compatibility, and the transaction revision.
+
+Ledgr proxies the harness's versioned `POST /v1/native-chat` contract through `POST /api/ai/review` for controls and status polling. Handled conversation turns use the existing `/api/ai/chat` stream with a validated `data-review` part. Both carry the same structured review view, including progress, outcome counts, rows, category choices, and approval state. Ordinary chat responses still use the existing provider stream. The [Finance Harness README](https://github.com/b1zn3ss/finance-harness#ledgr-native-chat-interface) describes the request actions, response fields, and Open WebUI fallback.
+
+Review state lives in the harness process. Restart the review after a service restart or session expiry. For ambiguous write outcomes, use **Retry same batch** to preserve the original approvals and retrieve any decisions Ledgr already recorded.
 
 ## Development
 

@@ -1,117 +1,183 @@
 "use client";
 
 import { useChat } from "@ai-sdk/react";
-import { DefaultChatTransport } from "ai";
+import { DefaultChatTransport, type UIMessage } from "ai";
 import { useEffect, useRef, useState } from "react";
-import { X, Sparkles } from "lucide-react";
+import { ListChecks, LoaderCircle, X, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
 import { ChatMessage } from "@/components/molecules/chat-message";
 import { ChatInput } from "@/components/molecules/chat-input";
 import { ChatEmptyState } from "@/components/molecules/chat-empty-state";
+import { ClassificationReview } from "@/components/molecules/classification-review";
+import { reviewReply, type ReviewAction, type ReviewReply } from "@/lib/ai/chat/review-contract";
 
 interface Props {
   hasAiConfigured: boolean;
+  hasReviewChat: boolean;
 }
 
-export function ChatPanel({ hasAiConfigured }: Props) {
-  const [isOpen, setIsOpen] = useState(false);
-  const scrollRef = useRef<HTMLDivElement>(null);
+type ReviewMessage = UIMessage<unknown, { review: ReviewReply }>;
+const transport = new DefaultChatTransport<ReviewMessage>({ api: "/api/ai/chat" });
 
-  const { messages, sendMessage, status } = useChat({
-    transport: new DefaultChatTransport({ api: "/api/ai/chat" }),
+async function fetchReview(conversation: string, command: ReviewAction, signal?: AbortSignal) {
+  const response = await fetch("/api/ai/review", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversation, command }), signal,
+  });
+  if (!response.ok) throw new Error("Review request failed");
+  return reviewReply.parse(await response.json());
+}
+
+export function ChatPanel({ hasAiConfigured, hasReviewChat }: Props) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [review, setReview] = useState<ReviewReply | null>(null);
+  const [action, setAction] = useState<ReviewAction["action"] | null>(null);
+  const [actionError, setActionError] = useState(false);
+  const [pollError, setPollError] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const busy = useRef(false);
+  const generation = useRef(0);
+
+  const { id, messages, sendMessage, status, error } = useChat<ReviewMessage>({
+    transport,
+    onData(part) {
+      if (part.type !== "data-review") return;
+      const result = reviewReply.safeParse(part.data);
+      if (result.success) setReview(result.data);
+    },
   });
 
   const isLoading = status === "submitted" || status === "streaming";
+  const running = review?.review?.status === "running";
 
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
   }, [messages]);
 
-  function handleSend(text: string) {
-    sendMessage({ text });
+  useEffect(() => {
+    if (!isOpen || !running) return;
+    const controller = new AbortController();
+    let polling = false;
+    const timer = window.setInterval(async () => {
+      if (busy.current || polling) return;
+      const started = generation.current;
+      polling = true;
+      try {
+        const result = await fetchReview(id, { action: "status" }, controller.signal);
+        if (started === generation.current && !controller.signal.aborted) {
+          setReview((current) => ({ ...result, text: current?.text ?? "" }));
+          setPollError(false);
+        }
+      } catch {
+        if (!controller.signal.aborted && started === generation.current) setPollError(true);
+      } finally {
+        polling = false;
+      }
+    }, 1800);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [id, isOpen, running]);
+
+  async function run(command: ReviewAction): Promise<ReviewReply | null> {
+    if (busy.current) return null;
+    busy.current = true;
+    generation.current += 1;
+    setAction(command.action);
+    setActionError(false);
+    setPollError(false);
+    try {
+      const result = await fetchReview(id, command);
+      setReview(result);
+      return result;
+    } catch {
+      setActionError(true);
+      return null;
+    } finally {
+      setAction(null);
+      busy.current = false;
+    }
+  }
+
+  async function handleSend(text: string) {
+    if (busy.current) return;
+    busy.current = true;
+    generation.current += 1;
+    setActionError(false);
+    try {
+      await sendMessage({ text }, { body: { reviewReplyTo: review?.turn ?? undefined } });
+    } finally {
+      busy.current = false;
+    }
   }
 
   return (
     <>
-      {/* Floating Action Button */}
-      <button
-        onClick={() => setIsOpen((v) => !v)}
+      <Button
+        size="icon"
+        onClick={() => setIsOpen((value) => !value)}
+        aria-expanded={isOpen}
+        aria-controls="ledgr-assistant"
         aria-label={isOpen ? "Close AI assistant" : "Open AI assistant"}
-        className={cn(
-          "fixed bottom-6 right-6 z-50 flex size-14 items-center justify-center rounded-full shadow-lg transition-all duration-300 ease-out",
-          "bg-primary text-primary-foreground hover:scale-105 hover:shadow-xl active:scale-95",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
-          !isOpen && "animate-[pulse-subtle_3s_ease-in-out_infinite]",
-        )}
+        className="fixed right-4 bottom-5 z-50 size-12 rounded-full shadow-lg sm:right-6 sm:bottom-6 sm:size-14"
       >
-        {isOpen ? (
-          <X className="size-5" />
-        ) : (
-          <Sparkles className="size-5" />
-        )}
-      </button>
+        {isOpen ? <X className="size-5" /> : <Sparkles className="size-5" />}
+      </Button>
 
-      {/* Floating Chat Dialog */}
       <div
+        id="ledgr-assistant"
         role="dialog"
-        aria-label="AI Assistant"
-        aria-hidden={!isOpen}
+        aria-label="Ledgr assistant"
+        inert={!isOpen}
         className={cn(
-          "fixed bottom-24 right-6 z-50 flex w-[400px] flex-col overflow-hidden rounded-2xl border bg-background/95 shadow-2xl backdrop-blur-sm transition-all duration-300 ease-out",
-          "max-h-[min(560px,calc(100vh-120px))]",
-          isOpen
-            ? "translate-y-0 scale-100 opacity-100"
-            : "pointer-events-none translate-y-4 scale-95 opacity-0",
-          "max-sm:inset-x-4 max-sm:bottom-24 max-sm:w-auto",
+          "fixed z-50 flex min-h-0 flex-col overflow-hidden rounded-2xl border bg-background shadow-2xl",
+          "inset-x-3 bottom-20 max-h-[calc(100dvh-6rem)] sm:inset-x-auto sm:right-6 sm:bottom-24",
+          hasReviewChat ? "sm:w-[min(34rem,calc(100vw-3rem))]" : "sm:w-[25rem]",
+          isOpen ? "visible" : "invisible",
         )}
       >
-        {/* Header */}
-        <div className="flex items-center justify-between border-b px-4 py-3">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2.5 sm:px-4">
           <div className="flex items-center gap-2">
-            <div className="flex size-7 items-center justify-center rounded-full bg-primary/10">
-              <Sparkles className="size-3.5 text-primary" />
+            <div className="grid size-8 place-items-center rounded-lg bg-primary/10">
+              <Sparkles className="size-4 text-primary" />
             </div>
             <h2 className="text-sm font-semibold">Ledgr AI</h2>
           </div>
-          <button
-            onClick={() => setIsOpen(false)}
-            className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-            aria-label="Close"
-          >
-            <X className="size-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            {hasReviewChat && (!review?.review || review.expired) && (
+              <Button variant="outline" size="sm" disabled={Boolean(action) || isLoading}
+                onClick={() => void run({ action: "all" })}><ListChecks /> Review queue</Button>
+            )}
+            <Button variant="ghost" size="icon-sm" aria-label="Close chat" onClick={() => setIsOpen(false)}>
+              <X />
+            </Button>
+          </div>
         </div>
 
-        {/* Messages */}
-        {messages.length === 0 ? (
-          <ChatEmptyState onSuggest={handleSend} hasAiConfigured={hasAiConfigured} />
-        ) : (
-          <div
-            ref={scrollRef}
-            className="flex-1 overflow-y-auto p-4 space-y-3"
-            aria-live="polite"
-          >
-            {messages.map((m) => (
-              <ChatMessage key={m.id} message={m} />
-            ))}
-            {isLoading && (
-              <div className="flex justify-start">
-                <div className="flex items-center gap-1.5 rounded-lg bg-muted px-3 py-2 text-sm text-muted-foreground">
-                  <span className="inline-flex gap-0.5">
-                    <span className="size-1.5 animate-bounce rounded-full bg-current [animation-delay:0ms]" />
-                    <span className="size-1.5 animate-bounce rounded-full bg-current [animation-delay:150ms]" />
-                    <span className="size-1.5 animate-bounce rounded-full bg-current [animation-delay:300ms]" />
-                  </span>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+        <div ref={scrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3 sm:p-4">
+          {messages.length === 0 && !review?.review && !action &&
+            <ChatEmptyState onSuggest={handleSend} hasAiConfigured={hasAiConfigured} />}
+          {messages.map((message) => <ChatMessage key={message.id} message={message} />)}
+          {review?.review && <ClassificationReview key={review.review.key} reply={review}
+            busy={Boolean(action) || isLoading || actionError} run={run} />}
+          {review?.expired && <p role="status" className="text-sm text-muted-foreground">This review expired. Start a new review to continue.</p>}
+          {(action || isLoading) && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+            <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
+            {action === "apply" ? "Applying classifications…" : action === "retry" ? "Checking the same batch…" : "Working…"}
+          </p>}
+          {actionError && <p role="alert" className="rounded-lg border border-destructive/30 p-3 text-sm">
+            I couldn’t verify the latest request.{" "}
+            <Button size="sm" variant="outline" onClick={() => void run({ action: "status" })}>Refresh review</Button>
+          </p>}
+          {pollError && <p role="status" className="text-sm text-muted-foreground">Review updates are temporarily delayed.</p>}
+          {error && !isLoading && <p role="alert" className="text-sm text-destructive">Chat is temporarily unavailable. You can check or refresh the review.</p>}
+          {review?.text && messages.at(-1)?.parts.every((part) => part.type !== "text" || part.text !== review.text) &&
+            <p role="status" className="text-sm text-muted-foreground">{review.text}</p>}
+        </div>
 
-        {/* Input */}
-        <ChatInput onSend={handleSend} isLoading={isLoading} />
+        <ChatInput onSend={handleSend} isLoading={isLoading || Boolean(action) || actionError} />
       </div>
     </>
   );

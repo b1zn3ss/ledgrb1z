@@ -20,7 +20,7 @@ export function ChatInput({ onSend, isLoading }: Props) {
   }
 
   function handleKeyDown(e: React.KeyboardEvent) {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       handleSubmit();
     }
@@ -40,6 +40,7 @@ export function ChatInput({ onSend, isLoading }: Props) {
       />
       <Button
         size="icon"
+        aria-label="Send message"
         onClick={handleSubmit}
         disabled={!value.trim() || isLoading}
         className="shrink-0"

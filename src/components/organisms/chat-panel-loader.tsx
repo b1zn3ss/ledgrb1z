@@ -7,6 +7,6 @@ const ChatPanel = dynamic(
   { ssr: false },
 );
 
-export function ChatPanelLoader({ hasAiConfigured }: { hasAiConfigured: boolean }) {
-  return <ChatPanel hasAiConfigured={hasAiConfigured} />;
+export function ChatPanelLoader(props: { hasAiConfigured: boolean; hasReviewChat: boolean }) {
+  return <ChatPanel {...props} />;
 }
